@@ -1,0 +1,7 @@
+.env
+.token_cache.bin
+venv/
+__pycache__/
+*.pyc
+attachment_HTML/
+.pytest_cache/
