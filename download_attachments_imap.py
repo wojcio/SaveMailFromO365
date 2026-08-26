@@ -5,6 +5,8 @@ Microsoft 365 IMAP Email Attachment Downloader (Alternative / App Password metho
 Connects to Microsoft 365 via IMAP (outlook.office365.com) using credentials
 (e.g., App Password or standard IMAP credentials if enabled on tenant).
 Downloads email attachments matching sender and topic keyword to 'attachment_HTML'.
+
+Supports secrets from Azure Key Vault and local .env.
 """
 
 import os
@@ -18,9 +20,8 @@ from datetime import datetime
 from email.header import decode_header
 from pathlib import Path
 from typing import Optional, List, Tuple
-from dotenv import load_dotenv
 
-load_dotenv()
+from config import SecretManager, secrets
 
 logging.basicConfig(
     level=logging.INFO,
@@ -85,7 +86,6 @@ def download_attachments_imap(
     mail.select(mailbox_folder)
 
     # Search for emails from the sender containing the keyword in the subject
-    # We do a server-side search or client-side filter for accuracy
     search_criteria = f'(FROM "{target_sender}" SUBJECT "{subject_keyword}")'
     logger.info(f"Searching mailbox with criteria: {search_criteria}")
     status, messages = mail.search(None, search_criteria)
@@ -162,20 +162,35 @@ def download_attachments_imap(
     return downloaded_count
 
 
-def parse_args():
+def parse_args(secret_mgr: SecretManager):
     parser = argparse.ArgumentParser(description="Download attachments via IMAP (App Password).")
-    parser.add_argument("--email", default=os.getenv("M365_USER_EMAIL"), help="Your M365 Email address")
-    parser.add_argument("--password", default=os.getenv("M365_PASSWORD"), help="Your Password or App Password")
-    parser.add_argument("--sender", default=os.getenv("TARGET_SENDER", "xxx@xxx.com"), help="Target sender email")
-    parser.add_argument("--keyword", default=os.getenv("SUBJECT_KEYWORD", "HTML"), help="Subject keyword")
-    parser.add_argument("--output-dir", default=os.getenv("OUTPUT_DIR", "attachment_HTML"), help="Output directory")
+    parser.add_argument("--keyvault-name", default=os.getenv("AZURE_KEYVAULT_NAME"), help="Azure Key Vault name")
+    parser.add_argument("--keyvault-url", default=os.getenv("AZURE_KEYVAULT_URL"), help="Azure Key Vault URL")
+    parser.add_argument("--email", default=secret_mgr.get("M365_USER_EMAIL"), help="Your M365 Email address")
+    parser.add_argument("--password", default=secret_mgr.get("M365_PASSWORD"), help="Your Password or App Password")
+    parser.add_argument("--sender", default=secret_mgr.get("TARGET_SENDER", "xxx@xxx.com"), help="Target sender email")
+    parser.add_argument("--keyword", default=secret_mgr.get("SUBJECT_KEYWORD", "HTML"), help="Subject keyword")
+    parser.add_argument("--output-dir", default=secret_mgr.get("OUTPUT_DIR", "attachment_HTML"), help="Output directory")
     return parser.parse_args()
 
 
 def main():
-    args = parse_args()
+    pre_parser = argparse.ArgumentParser(add_help=False)
+    pre_parser.add_argument("--keyvault-name", default=None)
+    pre_parser.add_argument("--keyvault-url", default=None)
+    pre_args, _ = pre_parser.parse_known_args()
+
+    if pre_args.keyvault_name or pre_args.keyvault_url:
+        active_secrets = SecretManager(
+            key_vault_name=pre_args.keyvault_name,
+            vault_url=pre_args.keyvault_url,
+        )
+    else:
+        active_secrets = secrets
+
+    args = parse_args(active_secrets)
     if not args.email or not args.password:
-        logger.error("M365 email and password are required. Set M365_USER_EMAIL and M365_PASSWORD or pass via CLI.")
+        logger.error("M365 email and password are required. Set them in Azure Key Vault, .env, or CLI.")
         sys.exit(1)
 
     download_attachments_imap(

@@ -5,6 +5,11 @@ Microsoft 365 Email Attachment Downloader
 Connects to Microsoft 365 via Microsoft Graph API and downloads email attachments
 matching a specific sender and subject keyword (e.g. 'HTML') into a target directory.
 Output filenames follow the format: <topic_of_the_mail>_<current_date>.<ext>
+
+Configuration can be sourced from:
+1. Azure Key Vault (when AZURE_KEYVAULT_NAME is configured)
+2. Local .env file (for local development)
+3. Command-line arguments
 """
 
 import os
@@ -19,10 +24,8 @@ from typing import Optional, Dict, Any, List
 
 import requests
 from msal import ConfidentialClientApplication, PublicClientApplication, SerializableTokenCache
-from dotenv import load_dotenv
 
-# Load environment variables from .env file if present
-load_dotenv()
+from config import SecretManager, secrets
 
 # Configure logging
 logging.basicConfig(
@@ -43,13 +46,9 @@ def sanitize_filename(name: str, max_length: int = 120) -> str:
     """
     if not name:
         return "No_Subject"
-    # Replace invalid characters with an underscore
     sanitized = re.sub(r'[\\/*?:"<>|\r\n\t]', "_", name)
-    # Collapse multiple spaces/underscores into single underscores
     sanitized = re.sub(r"[\s_]+", "_", sanitized).strip("._ ")
-    # Ensure it's not empty after stripping
     sanitized = sanitized if sanitized else "No_Subject"
-    # Truncate if too long
     return sanitized[:max_length]
 
 
@@ -262,7 +261,7 @@ def download_attachments(
         if subject_keyword_clean not in subject.lower():
             continue
 
-        logger.info(f"Matching Email Found!")
+        logger.info("Matching Email Found!")
         logger.info(f"  - Subject: {subject}")
         logger.info(f"  - Sender:  {sender_email}")
         logger.info(f"  - Date:    {msg.get('receivedDateTime')}")
@@ -277,7 +276,7 @@ def download_attachments(
         ]
 
         if not file_attachments:
-            logger.info(f"  - No downloadable file attachments found for this email.")
+            logger.info("  - No downloadable file attachments found for this email.")
             continue
 
         for idx, att in enumerate(file_attachments, start=1):
@@ -312,56 +311,81 @@ def download_attachments(
     return downloaded_count
 
 
-def parse_args():
+def parse_args(secret_mgr: SecretManager):
     parser = argparse.ArgumentParser(
         description="Download attachments from Microsoft 365 matching sender and topic keyword."
     )
     parser.add_argument(
+        "--keyvault-name",
+        default=os.getenv("AZURE_KEYVAULT_NAME"),
+        help="Azure Key Vault name (e.g. 'my-key-vault')",
+    )
+    parser.add_argument(
+        "--keyvault-url",
+        default=os.getenv("AZURE_KEYVAULT_URL"),
+        help="Azure Key Vault full URL (e.g. 'https://my-key-vault.vault.azure.net/')",
+    )
+    parser.add_argument(
         "--sender",
-        default=os.getenv("TARGET_SENDER", "xxx@xxx.com"),
-        help="Target sender email address (default from TARGET_SENDER in .env or xxx@xxx.com)",
+        default=secret_mgr.get("TARGET_SENDER", "xxx@xxx.com"),
+        help="Target sender email address (default from Key Vault, .env, or xxx@xxx.com)",
     )
     parser.add_argument(
         "--keyword",
-        default=os.getenv("SUBJECT_KEYWORD", "HTML"),
+        default=secret_mgr.get("SUBJECT_KEYWORD", "HTML"),
         help="Keyword that subject must contain (default: HTML)",
     )
     parser.add_argument(
         "--output-dir",
-        default=os.getenv("OUTPUT_DIR", "attachment_HTML"),
+        default=secret_mgr.get("OUTPUT_DIR", "attachment_HTML"),
         help="Directory to save attachments (default: attachment_HTML)",
     )
     parser.add_argument(
         "--tenant-id",
-        default=os.getenv("AZURE_TENANT_ID"),
+        default=secret_mgr.get("AZURE_TENANT_ID"),
         help="Azure AD Tenant ID (or 'common' / 'organizations' for public app)",
     )
     parser.add_argument(
         "--client-id",
-        default=os.getenv("AZURE_CLIENT_ID"),
+        default=secret_mgr.get("AZURE_CLIENT_ID"),
         help="Azure AD Application / Client ID",
     )
     parser.add_argument(
         "--client-secret",
-        default=os.getenv("AZURE_CLIENT_SECRET"),
+        default=secret_mgr.get("AZURE_CLIENT_SECRET"),
         help="Azure AD Client Secret (optional; if omitted, device login flow is used)",
     )
     parser.add_argument(
         "--user-email",
-        default=os.getenv("M365_USER_EMAIL"),
+        default=secret_mgr.get("M365_USER_EMAIL"),
         help="Target mailbox email (required if using client secret; optional for delegated flow)",
     )
     parser.add_argument(
         "--max-messages",
         type=int,
-        default=int(os.getenv("MAX_MESSAGES", "100")),
+        default=int(secret_mgr.get("MAX_MESSAGES", "100")),
         help="Maximum number of recent messages with attachments to inspect (default: 100)",
     )
     return parser.parse_args()
 
 
 def main():
-    args = parse_args()
+    # Initial check if Key Vault was specified via CLI args
+    pre_parser = argparse.ArgumentParser(add_help=False)
+    pre_parser.add_argument("--keyvault-name", default=None)
+    pre_parser.add_argument("--keyvault-url", default=None)
+    pre_args, _ = pre_parser.parse_known_args()
+
+    # If CLI provided custom key vault args, reconfigure secret manager
+    if pre_args.keyvault_name or pre_args.keyvault_url:
+        active_secrets = SecretManager(
+            key_vault_name=pre_args.keyvault_name,
+            vault_url=pre_args.keyvault_url,
+        )
+    else:
+        active_secrets = secrets
+
+    args = parse_args(active_secrets)
 
     # Validate essential Azure credentials
     tenant_id = args.tenant_id or "common"
@@ -369,12 +393,12 @@ def main():
 
     if not client_id:
         logger.error(
-            "Azure Client ID is missing. Please set AZURE_CLIENT_ID in your .env file or pass --client-id."
+            "Azure Client ID is missing. Please set AZURE_CLIENT_ID in Azure Key Vault, your .env file, or pass --client-id."
         )
         print("\nQuick Setup Guide:")
         print("1. Create an Azure App Registration in Microsoft Entra Admin Center (portal.azure.com).")
         print("2. Add 'Mail.Read' permission (Application or Delegated).")
-        print("3. Copy Client ID and Tenant ID into .env file.")
+        print("3. Add secrets to Azure Key Vault or your local .env file.")
         print("4. See README.md for complete step-by-step instructions.\n")
         sys.exit(1)
 

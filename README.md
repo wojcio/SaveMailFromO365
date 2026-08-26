@@ -10,19 +10,20 @@ A Python solution to connect to a **Microsoft 365 (Office 365 / Outlook)** accou
 
 ## 🚀 Features
 
-- **Modern Authentication (OAuth 2.0 / MS Graph API)**: Follows Microsoft's security requirements.
+- **Modern Authentication (OAuth 2.0 / MS Graph API)**: Microsoft Entra ID modern authentication.
+- **Dual Secret & Config Management**:
+  - **Azure Key Vault**: Automatically retrieves secrets from Azure Key Vault when deployed to cloud environments (Azure VM, Container Apps, Functions, AKS).
+  - **Local `.env`**: Falls back seamlessly to `.env` for zero-configuration local development.
 - **Two Login Modes**:
-  1. **Device Code Flow (Interactive)**: Zero secrets needed; login once in your browser, and authentication is cached for future unattended runs.
-  2. **Client Secret (Daemon / Unattended)**: Ideal for background cron jobs or CI/CD pipelines.
-- **Safe Filename Sanitization**: Strips unsafe filesystem characters (`/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|`) while preserving the original file extension.
-- **Duplicate Protection**: Automatically handles emails with multiple attachments or duplicate file names without overwriting data.
-- **Alternative IMAP Script**: Included (`download_attachments_imap.py`) for mailboxes with App Passwords / IMAP enabled.
+  1. **Device Code Flow (Interactive)**: Zero secrets needed locally; log in once in your browser, and authentication is cached for future runs.
+  2. **Client Secret (Daemon / Unattended)**: For background cron jobs or automated services.
+- **Safe Filename Sanitization**: Strips unsafe filesystem characters (`/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|`) while preserving original file extensions.
+- **Duplicate Protection**: Automatically appends indices to avoid overwriting files when multiple attachments exist.
 
 ---
 
-## 📦 Prerequisites & Installation
+## 📦 Installation
 
-### 1. Set Up Python Virtual Environment
 ```bash
 python3 -m venv venv
 source venv/bin/activate
@@ -31,39 +32,27 @@ pip install -r requirements.txt
 
 ---
 
-## ⚙️ Microsoft 365 Setup (Azure AD / Entra ID)
+## 🔐 Configuration & Secrets Management
 
-Microsoft 365 requires an App Registration in Azure:
+The script supports a tiered configuration hierarchy:
+1. **Command Line Arguments** (Highest precedence)
+2. **Azure Key Vault** (If `AZURE_KEYVAULT_NAME` or `AZURE_KEYVAULT_URL` is set)
+3. **Local `.env` file / Environment Variables** (For local development)
 
-1. Go to [Microsoft Entra Admin Center](https://entra.microsoft.com) or [Azure Portal](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade).
-2. Click **App registrations** ➔ **New registration**.
-   - **Name**: `EmailAttachmentDownloader`
-   - **Supported account types**: *Accounts in this organizational directory only* (or *Multitenant* / *Personal* if using a personal account).
-   - Click **Register**.
-3. Copy the **Application (client) ID** and **Directory (tenant) ID** from the overview page.
-4. Add Permissions:
-   - Go to **API permissions** ➔ **Add a permission** ➔ **Microsoft Graph**.
-   - **For User / Interactive Flow (Default)**: Choose **Delegated permissions** ➔ check `Mail.Read`.
-   - **For Background Daemon / Service**: Choose **Application permissions** ➔ check `Mail.Read` ➔ Click **Grant admin consent**.
-5. (Optional, only if using Background Service): Go to **Certificates & secrets** ➔ **New client secret** ➔ copy the generated secret value.
+### Mode 1: Local Development (via `.env`)
 
----
-
-## 📝 Configuration
-
-Copy `.env.example` to `.env` and fill in your details:
-
+Copy `.env.example` to `.env`:
 ```bash
 cp .env.example .env
 ```
 
 Edit `.env`:
 ```env
-# Microsoft 365 Azure Settings
-AZURE_TENANT_ID=your-tenant-id-or-common
-AZURE_CLIENT_ID=your-client-id
+# Microsoft 365 Azure App Registration Settings
+AZURE_TENANT_ID=your_tenant_id_or_common
+AZURE_CLIENT_ID=your_azure_client_id
 
-# For automated background runs (Application permission):
+# Optional: For automated background runs (Application permission):
 AZURE_CLIENT_SECRET=
 M365_USER_EMAIL=your_email@yourdomain.com
 
@@ -73,6 +62,24 @@ SUBJECT_KEYWORD=HTML
 OUTPUT_DIR=attachment_HTML
 ```
 
+### Mode 2: Cloud / Production (via Azure Key Vault)
+
+Set the Key Vault name or URL in your environment or `.env`:
+```env
+AZURE_KEYVAULT_NAME=my-production-keyvault
+```
+
+The script connects using `DefaultAzureCredential` (supporting Managed Identity, Azure CLI login, or environment variables).
+
+> **Note on Secret Names in Azure Key Vault:**  
+> Key Vault secret names do not allow underscores (`_`). The script automatically maps variables:
+> - `AZURE_CLIENT_ID` ➔ `AZURE-CLIENT-ID`
+> - `AZURE_TENANT_ID` ➔ `AZURE-TENANT-ID`
+> - `AZURE_CLIENT_SECRET` ➔ `AZURE-CLIENT-SECRET`
+> - `M365_USER_EMAIL` ➔ `M365-USER-EMAIL`
+> - `TARGET_SENDER` ➔ `TARGET-SENDER`
+> - `SUBJECT_KEYWORD` ➔ `SUBJECT-KEYWORD`
+
 ---
 
 ## ▶️ Running the Script
@@ -80,23 +87,24 @@ OUTPUT_DIR=attachment_HTML
 ### Option 1: Using Microsoft Graph API (Recommended)
 
 ```bash
+# Using local .env:
 python download_attachments.py
-```
 
-- On first run in interactive mode, it will display a code and a link (`https://microsoft.com/devicelogin`). Open the link, paste the code, and log in.
-- Tokens are cached locally in `.token_cache.bin`, so subsequent runs require **no prompt**.
+# Or pointing to Azure Key Vault directly:
+python download_attachments.py --keyvault-name my-keyvault-name
 
-You can also pass or override arguments directly via CLI:
-```bash
+# Or overriding parameters on the fly:
 python download_attachments.py \
   --sender xxx@xxx.com \
   --keyword HTML \
   --output-dir attachment_HTML
 ```
 
+- On the first interactive run, it displays a code and login link (`https://microsoft.com/devicelogin`).
+- Tokens are cached locally in `.token_cache.bin` for subsequent silent runs.
+
 ### Option 2: Using IMAP / App Password (Alternative)
 
-If your Microsoft 365 account has IMAP and App Passwords enabled:
 ```bash
 python download_attachments_imap.py \
   --email your_email@yourdomain.com \
@@ -108,14 +116,8 @@ python download_attachments_imap.py \
 
 ---
 
-## 📁 Output Example
+## 🧪 Running Unit Tests
 
-Given an email with:
-- Sender: `xxx@xxx.com`
-- Subject: `Weekly Report HTML Update`
-- Attachment: `summary.pdf`
-
-Saved file in `attachment_HTML/`:
-```
-attachment_HTML/Weekly_Report_HTML_Update_2026-08-25.pdf
+```bash
+python -m unittest test_download_attachments.py
 ```
